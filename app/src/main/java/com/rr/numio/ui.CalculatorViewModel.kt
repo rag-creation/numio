@@ -33,6 +33,10 @@ private fun hasScientificSymbols(expression: String) =
 data class CalculatorUiState(
     val expression: String = "",
     val result: String = "",
+    /** The answer as an exact fraction like "⟨5⁄6⟩", when it has one (see [Fractions.answer]). */
+    val fraction: String? = null,
+    /** True after tapping a fraction answer: show the decimal instead. */
+    val showDecimal: Boolean = false,
     /** Where the next key goes. Tap the expression to move it; normally it's at the end. */
     val cursor: Int = 0,
     /** True after tapping the expression: the cursor stays visible (even at the end) until = or AC. */
@@ -64,27 +68,49 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onKeyPress(key: String) {
         val label = if (key == "xʸ") "^" else key
-        val current = _uiState.value
-        val cursor = current.cursor.coerceIn(0, current.expression.length)
+        if (label == FRACTION_KEY) {
+            onFractionKey()
+            return
+        }
+        var current = _uiState.value
+        var cursor = current.cursor.coerceIn(0, current.expression.length)
+        val inFraction = Fractions.spanAt(current.expression, cursor)
+        if (inFraction != null && label != "C" && label != "AC" && label != "=" && !justEvaluated) {
+            val isDigit = label.length == 1 && label[0].isDigit()
+            if (isDigit) {
+                val part = if (inFraction.inTop(cursor)) inFraction.top(current.expression)
+                else inFraction.bottom(current.expression)
+                if (part.length >= Fractions.MAX_PART_DIGITS) return
+            } else if (label == ".") {
+                return // a fraction holds whole numbers only
+            } else {
+                // Anything else finishes the fraction and goes after it
+                cursor = inFraction.close + 1
+                current = current.copy(cursor = cursor)
+            }
+        }
         // Keys work on the text left of the cursor; the text right of it stays as it is.
         val before = current.expression.substring(0, cursor)
         val after = current.expression.substring(cursor)
         when (label) {
             "AC" -> {
                 justEvaluated = false
-                _uiState.value = current.copy(expression = "", result = "", cursor = 0, showCursor = false)
+                _uiState.value = current.copy(
+                    expression = "", result = "", fraction = null, showDecimal = false,
+                    cursor = 0, showCursor = false
+                )
             }
             "C" -> {
                 justEvaluated = false
+                fractionBackspace(current, cursor)?.let {
+                    _uiState.value = it
+                    return
+                }
                 // A function like "sin(" goes in one tap
                 val cut = FUNCTION_NAMES.firstOrNull { before.endsWith(it) }?.length ?: 1
                 val newBefore = before.dropLast(cut)
                 val newExpr = newBefore + after
-                _uiState.value = current.copy(
-                    expression = newExpr,
-                    result = evaluatePreview(newExpr),
-                    cursor = newBefore.length
-                )
+                _uiState.value = withPreview(current, newExpr, newBefore.length)
             }
             "=" -> evaluate()
             else -> {
@@ -92,7 +118,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
                 val isOperator = label in operators || label == "x²" || label == "!"
                 val (base, rest) = when {
                     justEvaluated && isOperator ->
-                        (if (current.result.isNotEmpty() && current.result != "Error") current.result
+                        (if (current.result.isNotEmpty() && current.result != "Error") current.fraction ?: current.result
                         else current.expression) to ""
                     justEvaluated -> "" to ""
                     else -> before to after
@@ -111,11 +137,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
                     newAfter = rest.drop(1)
                 }
                 val newExpression = newBefore + newAfter
-                _uiState.value = current.copy(
-                    expression = newExpression,
-                    result = evaluatePreview(newExpression),
-                    cursor = newBefore.length
-                )
+                _uiState.value = withPreview(current, newExpression, newBefore.length)
             }
         }
     }
@@ -123,15 +145,107 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
     /** Tapping the expression puts the cursor there, to fix or add a number in the middle. */
     fun moveCursor(position: Int) {
         val current = _uiState.value
-        val newCursor = snapOutOfFunction(current.expression, position.coerceIn(0, current.expression.length))
+        val newCursor = Fractions.snap(
+            current.expression,
+            snapOutOfFunction(current.expression, position.coerceIn(0, current.expression.length))
+        )
         if (newCursor == current.cursor && current.showCursor && !justEvaluated) return
         justEvaluated = false
-        _uiState.value = current.copy(
-            cursor = newCursor,
-            showCursor = true,
-            result = evaluatePreview(current.expression)
-        )
+        _uiState.value = withPreview(current, current.expression, newCursor).copy(showCursor = true)
     }
+
+    /** Tapping the top or bottom of a stacked fraction puts the cursor at the end of that part. */
+    fun moveCursorIntoFraction(index: Int, bottom: Boolean) {
+        val current = _uiState.value
+        val span = Fractions.spans(current.expression).getOrNull(index) ?: return
+        justEvaluated = false
+        val newCursor = if (bottom) span.close else span.bar
+        _uiState.value = withPreview(current, current.expression, newCursor).copy(showCursor = true)
+    }
+
+    /** Tapping a fraction answer switches between 5⁄6 and 0.833333333. */
+    fun toggleAnswerForm() {
+        val current = _uiState.value
+        if (current.fraction == null) return
+        _uiState.value = current.copy(showDecimal = !current.showDecimal)
+    }
+
+    /**
+     * The fraction key. Outside a fraction it starts one: a number typed just before becomes
+     * the top (3 → 3 over an empty bottom), otherwise both parts start empty.
+     * In the top part it moves down to the bottom; in the bottom part it steps out.
+     */
+    private fun onFractionKey() {
+        var current = _uiState.value
+        if (justEvaluated) {
+            justEvaluated = false
+            current = current.copy(expression = "", cursor = 0)
+        }
+        val expr = current.expression
+        val cursor = current.cursor.coerceIn(0, expr.length)
+        val span = Fractions.spanAt(expr, cursor)
+        if (span != null) {
+            if (span.inTop(cursor)) {
+                if (span.top(expr).isEmpty()) return // type the top number first
+                _uiState.value = current.copy(cursor = span.close)
+            } else {
+                _uiState.value = current.copy(cursor = span.close + 1)
+            }
+            return
+        }
+        val before = expr.substring(0, cursor)
+        val after = expr.substring(cursor)
+        val digits = before.takeLastWhile { it.isDigit() }
+        val charBeforeDigits = before.getOrNull(before.length - digits.length - 1)
+        val newBefore: String
+        val newAfter: String
+        if (digits.isNotEmpty() && charBeforeDigits != '.' && digits.length <= Fractions.MAX_PART_DIGITS) {
+            newBefore = before.dropLast(digits.length) + FRAC_OPEN + digits + FRAC_BAR
+            newAfter = "$FRAC_CLOSE$after"
+        } else {
+            val t = before.trimEnd('.')
+            val afterValue = t.lastOrNull()?.let { it.isDigit() || it in ")%πe²!$FRAC_CLOSE" } == true
+            newBefore = (if (afterValue) "$t×" else before) + FRAC_OPEN
+            newAfter = "$FRAC_BAR$FRAC_CLOSE$after"
+        }
+        _uiState.value = withPreview(current, newBefore + newAfter, newBefore.length)
+    }
+
+    /**
+     * ⌫ in and around a fraction. Right after one it steps into the bottom part; at the start of
+     * an empty bottom it turns 3⁄_ back into 3; an empty fraction goes away. Returns null when the
+     * cursor isn't at one of those spots, so ⌫ works as usual (deleting a digit inside a part too).
+     */
+    private fun fractionBackspace(current: CalculatorUiState, cursor: Int): CalculatorUiState? {
+        val expr = current.expression
+        Fractions.spanEndingAt(expr, cursor)?.let { span ->
+            return current.copy(cursor = span.close, showCursor = true)
+        }
+        val span = Fractions.spanAt(expr, cursor) ?: return null
+        val top = span.top(expr)
+        val bottom = span.bottom(expr)
+        val outside = expr.substring(0, span.open) to expr.substring(span.close + 1)
+        return when (cursor) {
+            span.bar + 1 -> when {
+                bottom.isNotEmpty() -> current.copy(cursor = span.bar)
+                else -> withPreview(current, outside.first + top + outside.second, span.open + top.length)
+            }
+            span.open + 1 -> when {
+                bottom.isNotEmpty() || top.isNotEmpty() -> current.copy(cursor = span.open)
+                else -> withPreview(current, outside.first + outside.second, span.open)
+            }
+            else -> null
+        }
+    }
+
+    /** The state with a new expression and cursor, and its live answer. */
+    private fun withPreview(current: CalculatorUiState, expression: String, cursor: Int) = current.copy(
+        expression = expression,
+        cursor = cursor,
+        result = evaluatePreview(expression),
+        fraction = previewFraction(expression),
+        showDecimal = false
+    )
 
     /** A tap in the middle of "sin(" moves to the nearer side of it, so a function is never split. */
     private fun snapOutOfFunction(expression: String, position: Int): Int {
@@ -152,6 +266,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
     fun toggleAngleMode() {
         val current = _uiState.value
         val switched = current.copy(degrees = !current.degrees)
+        // sin and friends never give a fraction answer, so only the decimal can change
         _uiState.value = switched.copy(result = evaluatePreview(current.expression, switched.degrees))
     }
 
@@ -161,18 +276,19 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
         val last = expr.lastOrNull()?.toString()
         // After % or ) a new number means multiply: 5%2 → 5%×2, (2+3)4 → (2+3)×4
         // The same after π, e, ² and !
-        val afterClosed = last == "%" || last == ")" || last == "π" || last == "e" || last == "²" || last == "!"
+        val afterClosed = last == "%" || last == ")" || last == "π" || last == "e" || last == "²" || last == "!" ||
+            last == FRAC_CLOSE.toString()
         return when {
             label in FUNCTION_KEYS || label == "π" || label == "e" -> {
                 // Right after a value, a function or constant multiplies: 2π → 2×π, 3sin( → 3×sin(
                 val text = FUNCTION_KEYS[label] ?: label
                 val t = expr.trimEnd('.')
-                val afterValue = t.lastOrNull()?.let { it.isDigit() || it in ")%πe²!" } == true
+                val afterValue = t.lastOrNull()?.let { it.isDigit() || it in ")%πe²!$FRAC_CLOSE" } == true
                 if (afterValue) "$t×$text" else expr + text
             }
             label == "x²" || label == "!" -> {
                 val t = expr.trimEnd('.')
-                val afterValue = t.lastOrNull()?.let { it.isDigit() || it in ")%πe²!" } == true
+                val afterValue = t.lastOrNull()?.let { it.isDigit() || it in ")%πe²!$FRAC_CLOSE" } == true
                 if (afterValue) t + (if (label == "x²") "²" else "!") else expr
             }
             label == "()" -> {
@@ -180,7 +296,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
                 // A bracket right after a number multiplies: 2( → 2×(
                 val stillOpen = expr.count { it == '(' } - expr.count { it == ')' }
                 val c = expr.lastOrNull()
-                val afterValue = c != null && (c.isDigit() || c in ").%πe²!")
+                val afterValue = c != null && (c.isDigit() || c in ").%πe²!$FRAC_CLOSE")
                 when {
                     stillOpen > 0 && afterValue -> expr.trimEnd('.') + ")"
                     afterValue -> expr.trimEnd('.') + "×("
@@ -224,6 +340,8 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.value = _uiState.value.copy(
             expression = entry.result,
             result = "",
+            fraction = null,
+            showDecimal = false,
             cursor = entry.result.length,
             showCursor = false,
             isHistoryVisible = false
@@ -240,6 +358,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun isCompleteExpression(expr: String): Boolean {
         if (expr.isBlank()) return false
+        if (Fractions.hasEmptyPart(expr)) return false
         val trailingOperator = Regex("[+\\-×÷^(]$")
         if (trailingOperator.containsMatchIn(expr)) return false
         // Editing in the middle can leave broken spots, like deleting the 1 in 45-1+124
@@ -271,28 +390,36 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
         return calculate(closeBrackets(expression), degrees) ?: ""
     }
 
+    private fun previewFraction(expression: String): String? {
+        if (!isCompleteExpression(expression)) return null
+        return Fractions.answer(closeBrackets(expression))
+    }
+
     private fun evaluate() {
         val typed = _uiState.value.expression
         if (!isCompleteExpression(typed)) {
-            _uiState.value = _uiState.value.copy(result = "Error")
+            _uiState.value = _uiState.value.copy(result = "Error", fraction = null)
             return
         }
         val expression = closeBrackets(typed)
         val resStr = calculate(expression, _uiState.value.degrees)
         if (resStr == null) {
-            _uiState.value = _uiState.value.copy(result = "Error")
+            _uiState.value = _uiState.value.copy(result = "Error", fraction = null)
             return
         }
+        val fraction = Fractions.answer(expression)
         justEvaluated = true
         _uiState.value = _uiState.value.copy(
             expression = expression,
             result = resStr,
+            fraction = fraction,
+            showDecimal = false,
             cursor = expression.length,
             showCursor = false
         )
 
         viewModelScope.launch {
-            repository.save(expression = expression, result = resStr)
+            repository.save(expression = expression, result = fraction ?: resStr)
         }
     }
 
@@ -301,7 +428,8 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
      * Keypad maths is done exactly (see [ExactMath]); exp4j is only the fallback,
      * e.g. for a result like 1.5E20 reused from history.
      */
-    private fun calculate(expression: String, degrees: Boolean): String? {
+    private fun calculate(typed: String, degrees: Boolean): String? {
+        val expression = Fractions.toPlain(typed)
         ExactMath.evaluate(expression, degrees)?.let { return formatExact(it) }
         // Anything with sin, ln, π and so on that ExactMath refused is an error, not a job for exp4j
         if (hasScientificSymbols(expression)) return null
