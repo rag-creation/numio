@@ -238,14 +238,23 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    /** The state with a new expression and cursor, and its live answer. */
-    private fun withPreview(current: CalculatorUiState, expression: String, cursor: Int) = current.copy(
-        expression = expression,
-        cursor = cursor,
-        result = evaluatePreview(expression),
-        fraction = previewFraction(expression),
-        showDecimal = false
-    )
+    /**
+     * The state with a new expression and cursor, and its live answer. When the answer would
+     * only repeat what's typed (just 30961⁄25, nothing to work out), no answer is shown, so the
+     * same fraction isn't drawn twice. 85⁄55 still shows 17⁄11, since that's new information.
+     */
+    private fun withPreview(current: CalculatorUiState, expression: String, cursor: Int): CalculatorUiState {
+        val fraction = previewFraction(expression)
+        val result = evaluatePreview(expression)
+        val repeatsTyped = if (fraction != null) fraction == expression else result == expression
+        return current.copy(
+            expression = expression,
+            cursor = cursor,
+            result = if (repeatsTyped) "" else result,
+            fraction = if (repeatsTyped) null else fraction,
+            showDecimal = false
+        )
+    }
 
     /** A tap in the middle of "sin(" moves to the nearer side of it, so a function is never split. */
     private fun snapOutOfFunction(expression: String, position: Int): Int {
