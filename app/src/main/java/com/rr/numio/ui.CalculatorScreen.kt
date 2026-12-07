@@ -38,6 +38,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -196,9 +197,13 @@ fun CalculatorScreen(
                         CalcDisplay(
                             expression = uiState.expression,
                             result = uiState.result,
+                            fraction = uiState.fraction,
+                            showDecimal = uiState.showDecimal,
                             cursor = uiState.cursor,
                             showCursor = uiState.showCursor,
                             onTapExpression = { viewModel.moveCursor(it) },
+                            onTapFraction = { i, bottom -> viewModel.moveCursorIntoFraction(i, bottom) },
+                            onTapAnswer = { viewModel.toggleAnswerForm() },
                             accentLight = accentLight,
                             modifier = Modifier
                                 .weight(1f)
@@ -234,9 +239,13 @@ fun CalculatorScreen(
                     CalcDisplay(
                         expression = uiState.expression,
                         result = uiState.result,
+                        fraction = uiState.fraction,
+                        showDecimal = uiState.showDecimal,
                         cursor = uiState.cursor,
                         showCursor = uiState.showCursor,
                         onTapExpression = { viewModel.moveCursor(it) },
+                        onTapFraction = { i, bottom -> viewModel.moveCursorIntoFraction(i, bottom) },
+                        onTapAnswer = { viewModel.toggleAnswerForm() },
                         accentLight = accentLight,
                         modifier = Modifier
                             .weight(1f)
@@ -461,7 +470,8 @@ private fun SciPanel(
             SciKeySpec(if (degrees) "DEG" else "RAD", false, onToggleAngle)
         ),
         listOf(swapped("ln", "eˣ"), swapped("log", "10ˣ"), plain("√"), plain("x²"), plain("xʸ")),
-        listOf(plain("π"), plain("e"), plain("!"), plain("1/x"), plain("|x|"))
+        // The fraction key took |x|'s spot; |x| is under 2nd (issue #8)
+        listOf(plain("π"), plain("e"), plain("!"), plain("1/x"), swapped(FRACTION_KEY, "|x|"))
     )
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -493,18 +503,26 @@ private fun SciKey(spec: SciKeySpec, accent: Color, labelSize: Float, modifier: 
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (spec.highlighted) accent else NumioSciSurface)
-            .clickable(role = Role.Button, onClick = spec.onClick),
+            .clickable(role = Role.Button, onClick = spec.onClick)
+            .then(
+                if (spec.label == FRACTION_KEY) Modifier.semantics { contentDescription = "Fraction" }
+                else Modifier
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = spec.label,
-            color = if (spec.highlighted) NumioBg else if (isMode) accent else NumioTextOnDark,
-            // Keep the label the same size at big system fonts, so "sin⁻¹" is never cut off
-            fontSize = (labelSize / fontScale.coerceAtLeast(1f)).sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false
-        )
+        if (spec.label == FRACTION_KEY) {
+            FractionKeyIcon(labelSize = labelSize, color = NumioTextOnDark)
+        } else {
+            Text(
+                text = spec.label,
+                color = if (spec.highlighted) NumioBg else if (isMode) accent else NumioTextOnDark,
+                // Keep the label the same size at big system fonts, so "sin⁻¹" is never cut off
+                fontSize = (labelSize / fontScale.coerceAtLeast(1f)).sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
@@ -621,12 +639,19 @@ private fun HistorySheetContent(
                             .clickable { onItemClick(entry) }
                             .padding(vertical = 12.dp)
                     ) {
-                        Text(
+                        MathText(
                             text = entry.expression,
                             fontSize = 14.sp,
                             color = NumioTextMuted
                         )
-                        Text(text = "= ${entry.result}", fontSize = 20.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(text = "= ", fontSize = 20.sp)
+                            MathText(
+                                text = Fractions.mixed(entry.result),
+                                fontSize = 20.sp,
+                                color = LocalContentColor.current
+                            )
+                        }
                     }
                     HorizontalDivider()
                 }
@@ -641,9 +666,13 @@ private fun HistorySheetContent(
 private fun CalcDisplay(
     expression: String,
     result: String,
+    fraction: String?,
+    showDecimal: Boolean,
     cursor: Int,
     showCursor: Boolean,
     onTapExpression: (Int) -> Unit,
+    onTapFraction: (index: Int, bottom: Boolean) -> Unit,
+    onTapAnswer: () -> Unit,
     accentLight: Color,
     modifier: Modifier = Modifier
 ) {
@@ -671,6 +700,15 @@ private fun CalcDisplay(
             val exprScrollState = rememberScrollState()
             var exprLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
             val currentOnTap by rememberUpdatedState(onTapExpression)
+            val currentOnTapFraction by rememberUpdatedState(onTapFraction)
+            // Stacked fractions: each ⟨a⁄b⟩ is one spot in the shown text (see MathLayout)
+            val math = remember(expression) { MathLayout(expression) }
+            // The tap handler below is set up once, so it reads the latest layout through this
+            val currentMath by rememberUpdatedState(math)
+            val cursorSpan = Fractions.spanAt(expression, cursor)
+            val shownCursor = math.toShown(cursor)
+            // A line with fractions is a bit smaller, so the taller stacked numbers still fit
+            val lineSize = if (math.hasFractions) exprSize * 0.72f else exprSize
             val exprColor = Color(0xFFCCBF8A)
             // Cursor in the middle, or shown after a tap (also at the end) until = or AC.
             val inMiddle = expression.isNotEmpty() && cursor < expression.length
@@ -679,7 +717,7 @@ private fun CalcDisplay(
             // Brackets still open get a faint ")" at the end: a hint that = will add them.
             val stillOpen = expression.count { it == '(' } - expression.count { it == ')' }
             val shown = buildAnnotatedString {
-                append(expression.ifEmpty { "0" })
+                if (expression.isEmpty()) append("0") else append(math.text)
                 if (stillOpen > 0) {
                     withStyle(SpanStyle(color = exprColor.copy(alpha = 0.35f))) {
                         append(")".repeat(stillOpen))
@@ -701,7 +739,7 @@ private fun CalcDisplay(
                     exprScrollState.animateScrollTo(exprScrollState.maxValue)
                     return@LaunchedEffect
                 }
-                val x = layout.getCursorRect(cursor.coerceIn(0, layout.layoutInput.text.length))
+                val x = layout.getCursorRect(shownCursor.coerceIn(0, layout.layoutInput.text.length))
                     .left.toInt()
                 val viewport = exprScrollState.viewportSize
                 val margin = 48
@@ -719,8 +757,20 @@ private fun CalcDisplay(
             // Tap anywhere in it to put the cursor there and fix a number in the middle.
             Text(
                 text = shown,
-                fontSize = exprSize.sp,
-                lineHeight = (exprSize * 1.2f).sp,
+                inlineContent = fractionContent(
+                    expression = expression,
+                    layout = math,
+                    fontSize = lineSize.sp,
+                    color = exprColor,
+                    caretColor = accentLight.copy(alpha = blink),
+                    caretIn = if (editing || cursorSpan != null) {
+                        cursorSpan?.let { span -> math.spans.indexOf(span) to !span.inTop(cursor) }
+                    } else null,
+                    onTapPart = { i, bottom -> currentOnTapFraction(i, bottom) }
+                ),
+                fontSize = lineSize.sp,
+                // Stacked fractions need a taller line, so no fixed line height then
+                lineHeight = if (math.hasFractions) TextUnit.Unspecified else (exprSize * 1.2f).sp,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 overflow = TextOverflow.Clip,
@@ -732,15 +782,16 @@ private fun CalcDisplay(
                     .horizontalScroll(exprScrollState)
                     .pointerInput(Unit) {
                         detectTapGestures { position ->
-                            exprLayout?.let { currentOnTap(it.getOffsetForPosition(position)) }
+                            exprLayout?.let { currentOnTap(currentMath.toExpression(it.getOffsetForPosition(position))) }
                         }
                     }
                     .drawWithContent {
                         drawContent()
                         val layout = exprLayout
-                        if (editing && layout != null) {
+                        // Inside a fraction the fraction draws its own cursor
+                        if (editing && cursorSpan == null && layout != null) {
                             val r = layout.getCursorRect(
-                                cursor.coerceIn(0, layout.layoutInput.text.length)
+                                shownCursor.coerceIn(0, layout.layoutInput.text.length)
                             )
                             drawLine(
                                 color = accentLight.copy(alpha = blink),
@@ -753,18 +804,39 @@ private fun CalcDisplay(
             )
             if (result.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                // Result — right-aligned, shrinks for long numbers
-                Text(
-                    text = result,
-                    fontSize = resultSize.sp,
-                    lineHeight = (resultSize * 1.2f).sp,
-                    fontWeight = FontWeight.Light,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = NumioTextOnDark,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // A fraction answer can be tapped to switch between 5⁄6 and 0.833333333
+                val tapAnswer = if (fraction != null) {
+                    Modifier.clickable(
+                        onClickLabel = if (showDecimal) "Show as fraction" else "Show as decimal",
+                        onClick = onTapAnswer
+                    )
+                } else {
+                    Modifier
+                }
+                if (fraction != null && !showDecimal) {
+                    // Sized so the stacked answer takes about the height of a one-line answer
+                    MathText(
+                        text = Fractions.mixed(fraction),
+                        fontSize = (minOf(resultSize, 58f) * 0.7f).sp,
+                        fontWeight = FontWeight.Light,
+                        color = NumioTextOnDark,
+                        fractionScale = 1f,
+                        modifier = tapAnswer
+                    )
+                } else {
+                    // Result — right-aligned, shrinks for long numbers
+                    Text(
+                        text = result,
+                        fontSize = resultSize.sp,
+                        lineHeight = (resultSize * 1.2f).sp,
+                        fontWeight = FontWeight.Light,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = NumioTextOnDark,
+                        modifier = Modifier.fillMaxWidth().then(tapAnswer)
+                    )
+                }
             }
             Box(
                 modifier = Modifier
