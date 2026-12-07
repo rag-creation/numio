@@ -55,6 +55,17 @@ class FractionsTest {
     }
 
     @Test
+    fun bigAnswersShowAsMixedNumbers() {
+        assertEquals("8860" + f("4", "5"), Fractions.mixed(f("44304", "5")))
+        assertEquals("1" + f("6", "11"), Fractions.mixed(f("17", "11")))
+        assertEquals("-1" + f("1", "2"), Fractions.mixed("-" + f("3", "2")))
+        // Smaller than 1, plain numbers and sums stay as they are
+        assertEquals(f("5", "6"), Fractions.mixed(f("5", "6")))
+        assertEquals("81", Fractions.mixed("81"))
+        assertEquals("2+" + f("3", "2"), Fractions.mixed("2+" + f("3", "2")))
+    }
+
+    @Test
     fun emptyPartsMeanNotFinished() {
         assertTrue(Fractions.hasEmptyPart(f("3", "")))
         assertTrue(Fractions.hasEmptyPart(f("", "4")))

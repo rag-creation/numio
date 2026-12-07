@@ -647,7 +647,7 @@ private fun HistorySheetContent(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(text = "= ", fontSize = 20.sp)
                             MathText(
-                                text = entry.result,
+                                text = Fractions.mixed(entry.result),
                                 fontSize = 20.sp,
                                 color = LocalContentColor.current
                             )
@@ -703,6 +703,8 @@ private fun CalcDisplay(
             val currentOnTapFraction by rememberUpdatedState(onTapFraction)
             // Stacked fractions: each ⟨a⁄b⟩ is one spot in the shown text (see MathLayout)
             val math = remember(expression) { MathLayout(expression) }
+            // The tap handler below is set up once, so it reads the latest layout through this
+            val currentMath by rememberUpdatedState(math)
             val cursorSpan = Fractions.spanAt(expression, cursor)
             val shownCursor = math.toShown(cursor)
             // A line with fractions is a bit smaller, so the taller stacked numbers still fit
@@ -780,7 +782,7 @@ private fun CalcDisplay(
                     .horizontalScroll(exprScrollState)
                     .pointerInput(Unit) {
                         detectTapGestures { position ->
-                            exprLayout?.let { currentOnTap(math.toExpression(it.getOffsetForPosition(position))) }
+                            exprLayout?.let { currentOnTap(currentMath.toExpression(it.getOffsetForPosition(position))) }
                         }
                     }
                     .drawWithContent {
@@ -814,7 +816,7 @@ private fun CalcDisplay(
                 if (fraction != null && !showDecimal) {
                     // Sized so the stacked answer takes about the height of a one-line answer
                     MathText(
-                        text = fraction,
+                        text = Fractions.mixed(fraction),
                         fontSize = (minOf(resultSize, 58f) * 0.7f).sp,
                         fontWeight = FontWeight.Light,
                         color = NumioTextOnDark,

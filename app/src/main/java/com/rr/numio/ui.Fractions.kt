@@ -87,6 +87,24 @@ internal object Fractions {
         return "$sign$FRAC_OPEN${numerator.abs()}$FRAC_BAR$denominator$FRAC_CLOSE"
     }
 
+    private val ANSWER = Regex("^(-?)$FRAC_OPEN(\\d+)$FRAC_BAR(\\d+)$FRAC_CLOSE$")
+
+    /**
+     * How an answer is shown: bigger than 1 becomes a mixed number, so 44304⁄5 reads as
+     * 8860 4⁄5. Only for showing; the answer itself stays 44304⁄5, so reusing it is exact.
+     * Anything that isn't a lone fraction answer comes back unchanged.
+     */
+    fun mixed(answer: String): String {
+        val match = ANSWER.matchEntire(answer) ?: return answer
+        val (sign, top, bottom) = match.destructured
+        val n = top.toBigInteger()
+        val d = bottom.toBigInteger()
+        if (d.signum() == 0 || n < d) return answer
+        val (whole, rest) = n.divideAndRemainder(d)
+        if (rest.signum() == 0) return answer
+        return "$sign$whole$FRAC_OPEN$rest$FRAC_BAR$d$FRAC_CLOSE"
+    }
+
     /**
      * The exact answer as a fraction, when the expression has a fraction in it and only uses
      * + − × ÷ ^ ² % and brackets. Null when the answer is a whole number, when something like
