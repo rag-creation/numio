@@ -803,7 +803,9 @@ private fun CalcDisplay(
                     }
             )
             if (result.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(4.dp))
+                // Stacked fractions need more room, or the sum and the answer almost touch
+                val gap = if (math.hasFractions || (fraction != null && !showDecimal)) 12.dp else 4.dp
+                Spacer(modifier = Modifier.height(gap))
                 // A fraction answer can be tapped to switch between 5⁄6 and 0.833333333
                 val tapAnswer = if (fraction != null) {
                     Modifier.clickable(
