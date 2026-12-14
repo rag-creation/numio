@@ -1,0 +1,4 @@
+- New fraction key in the scientific panel: type stacked fractions (number over number)
+- Fraction answers stay exact and show as mixed numbers, like 1 6⁄11; tap the answer to see the decimal
+- |x| moved under 2nd
+- The layout no longer flips in right-to-left languages
