@@ -57,6 +57,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
     val uiState: StateFlow<CalculatorUiState> = _uiState
 
     private var justEvaluated = false
+    private var lastEvaluatedDegrees: Boolean? = null
 
     val history: StateFlow<List<HistoryEntity>> = repository.history.stateIn(
         scope = viewModelScope,
@@ -406,7 +407,9 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun evaluate() {
-        val typed = _uiState.value.expression
+        val current = _uiState.value
+        if (justEvaluated && current.result.isNotEmpty() && current.result != "Error" && lastEvaluatedDegrees == current.degrees) return
+        val typed = current.expression
         if (!isCompleteExpression(typed)) {
             _uiState.value = _uiState.value.copy(result = "Error", fraction = null)
             return
@@ -419,6 +422,7 @@ class CalculatorViewModel(application: Application) : AndroidViewModel(applicati
         }
         val fraction = Fractions.answer(expression)
         justEvaluated = true
+        lastEvaluatedDegrees = _uiState.value.degrees
         _uiState.value = _uiState.value.copy(
             expression = expression,
             result = resStr,
